@@ -1571,7 +1571,13 @@ describe('restarting the desktop app', () => {
     const script = desktopRestartScript({ vbsPath: 'C:\\helpers\\restart-helper.vbs', logPath: 'C:\\helpers\\helper.log' })
     assert.ok(script.includes("$vbs = 'C:\\helpers\\restart-helper.vbs'"), script)
     assert.ok(script.includes('Invoke-CimMethod -ClassName Win32_Process -MethodName Create'), script)
-    assert.ok(script.includes(`$cmd = 'wscript.exe //B //Nologo "{0}"' -f $vbs`), script)
+    assert.ok(script.includes(`$cmd = '"{0}" //B //Nologo "{1}"' -f $scriptHost, $vbs`), script)
+    // The host is resolved through SystemRoot rather than PATH. A machine whose
+    // PATH has no System32 fails at this first step, and the failure looks exactly
+    // like "the helper never ran" -- which is one plausible shape of the reports
+    // from other machines.
+    assert.ok(script.includes("$scriptHost = $env:SystemRoot + '\\System32\\wscript.exe'"), script)
+    assert.ok(script.includes('if (-not (Test-Path -LiteralPath $scriptHost)) { $scriptHost = "wscript.exe" }'), 'a stripped SystemRoot still has a fallback')
     assert.ok(!script.includes('-WindowStyle'), 'the console is never created, so it is never hidden')
     assert.ok(!script.includes('powershell.exe'), 'the helper is not a powershell worker any more')
     assert.ok(script.includes('cscript.exe //B //Nologo $vbs'), 'a refused WMI call still runs the script')
@@ -1586,7 +1592,9 @@ describe('restarting the desktop app', () => {
     const script = desktopRestartVbs({ mainPid: 111, hostPid: 222, exePath: 'C:\\App\\a.exe', logPath: '' })
     const main = script.indexOf('KillPid MAIN_PID')
     const host = script.indexOf('KillPid HOST_PID')
-    const start = script.indexOf('shell.Run')
+    // The launch lives in its own subroutine, so the position that matters is the
+    // call site in the main body, not the definition above it.
+    const start = script.lastIndexOf('StartExe')
     assert.ok(main > 0 && host > main, 'the main process goes first')
     assert.ok(start > host, 'the executable is started after both kills')
   })
@@ -1628,5 +1636,36 @@ describe('restarting the desktop app', () => {
   it('starts the app with a visible window, because that window is the app', () => {
     const script = desktopRestartVbs({ mainPid: 111, hostPid: 222, exePath: 'C:\\App\\a.exe', logPath: '' })
     assert.ok(script.includes('shell.Run """" & EXE_PATH & """", 1, False'), 'window state 1 shows the app')
+  })
+
+  it('starts the app in the folder it lives in', () => {
+    // WScript.Shell launches a process in the script's own working directory, and a
+    // WMI-created helper's is System32. The launcher this replaced did set it, so
+    // dropping it was a regression: an app that reads a relative path would come up
+    // somewhere it has never run from, on some machines but not others.
+    const script = desktopRestartVbs({ mainPid: 111, hostPid: 222, exePath: 'C:\\App\\a.exe', logPath: '' })
+    assert.ok(script.includes('InStrRev(EXE_PATH, "\\")'), script)
+    assert.ok(script.includes('EXE_NAME = Mid(EXE_PATH'), script)
+    assert.ok(script.includes('shell.CurrentDirectory = EXE_DIR'), 'the folder travels with the launch')
+  })
+
+  it('does not start a second instance while the old one is still there', () => {
+    // Starting one anyway gets an instance that loses the single-instance race and
+    // exits within a second -- which from the outside is "the restart did nothing".
+    // Saying so in the log is more useful than a launch that cannot survive.
+    const script = desktopRestartVbs({ mainPid: 111, hostPid: 222, exePath: 'C:\\App\\a.exe', logPath: '' })
+    assert.ok(script.includes('If Alive(MAIN_PID) Or Alive(HOST_PID) Then'), script)
+    assert.ok(script.includes('not starting a second one'), script)
+  })
+
+  it('checks that the instance it started is really running, and tries again', () => {
+    // Shell.Run returns no handle, so "started" without a check is a guess. A
+    // discarded instance is the one failure mode that leaves no trace unless the
+    // helper counts the processes it can see.
+    const script = desktopRestartVbs({ mainPid: 111, hostPid: 222, exePath: 'C:\\App\\a.exe', logPath: '' })
+    assert.ok(script.includes('Function CountByName(name)'), script)
+    assert.ok(script.includes('Do While attempt < 2'), 'a second attempt exists')
+    assert.ok(script.includes('If running > 0 Then Exit Sub'), 'success is a seen process, not a returned call')
+    assert.ok(script.includes('the executable did not stay up'), 'a total failure is reported')
   })
 })

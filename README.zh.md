@@ -34,16 +34,16 @@ DeepSeek Harness（DSH）插件，提供两项功能：
 
 ```powershell
 # ① 已安装 dsh 命令（npm 全局安装或桌面版）
-dsh plugin --profile web add github:SanYe-SanJiu/dsh-power-switch#v1.1.9
+dsh plugin --profile web add github:SanYe-SanJiu/dsh-power-switch#v1.1.10
 
 # ② 从源码检出运行，且检出已构建（存在 apps/cli/lib/bin.js）
 #    需在检出根目录执行
-node apps\cli\lib\bin.js plugin --profile web add github:SanYe-SanJiu/dsh-power-switch#v1.1.9
+node apps\cli\lib\bin.js plugin --profile web add github:SanYe-SanJiu/dsh-power-switch#v1.1.10
 
 # ③ 从源码检出运行，未构建或希望直接跑 TypeScript 源码
 #    需在检出根目录执行；官方开发文档（docs/user/develop/basic/publish.md）
 #    对源码检出的写法就是这条
-pnpm dsh plugin --profile web add github:SanYe-SanJiu/dsh-power-switch#v1.1.9
+pnpm dsh plugin --profile web add github:SanYe-SanJiu/dsh-power-switch#v1.1.10
 ```
 
 三种入口**完全等价**，本文其余命令都可照此替换（把 `dsh` 换成 `node apps\cli\lib\bin.js` 或 `pnpm dsh`）。
@@ -256,6 +256,10 @@ shutdown(code){ return start(code, false) }   // forceAfterDispose = false
 
 第 4 步有守卫：可执行文件必须仍在磁盘上，否则宁可保持关闭也不半启动——这一点会明确告诉使用者，因为「重启失败」实际上就是「关闭」。
 
+**1.1.10 起，助手不再把「调用没报错」当成「启动成功」。** `Shell.Run` 不返回句柄，所以 1.1.9 写 `helper: started` 时，它只知道调用没有抛异常。现在启动后 1.5 秒数一次同名进程：数到就结束，数不到再启动一次，两次都数不到就写 `the executable did not stay up`。反过来，如果两次终止之后主进程或宿主仍然活着，助手**不启动第二个实例**并写明原因——那种情况下新实例会输掉单实例竞争、在一秒内自行退出，从外面看恰好就是「重启没反应」。
+
+同一个版本还补了两处在别的机器上会出问题的地方：启动前设置工作目录（`WScript.Shell` 用脚本自己的工作目录，而 WMI 创建的助手在 System32，这一条在 1.1.9 里漏了），以及经 `%SystemRoot%` 解析 `wscript.exe` 而不是依赖 PATH。
+
 **为什么不重放启动命令行。** 重启原本靠重放宿主自己的 argv，而桌面版的 argv 是 `app.asar\dsh <profile> <runtime> ...`——那是子进程的命令行，重放它只会得到一个没有 Electron 外壳的孤儿宿主，窗口永远不会出现。所以 `looksLikeDshWeb()` 在桌面版上判定「无法重放」是正确的；1.1.9 改变的是**不重放也有办法重启**，而不是放宽那条判断。
 
 **还有一处必须是异步的。** `gracefulExit` 若立刻 resolve，看门狗会把它读成「已经交接完毕」并撤离（`graceful exit settled; the watchdog stands down`），进程于是留在原地——这正是这条路曾经"报告成功却什么也没关"的机制。所以桌面分支返回的 promise 在进程真正消失前**不会 resolve**，撤离看门狗的强制退出路径一直挂着。上表里"杀不动"的情形也按此处理：不 resolve，交给看门狗升级。
@@ -274,7 +278,7 @@ shutdown(code){ return start(code, false) }   // forceAfterDispose = false
 安装到桌面版 profile：
 
 ```powershell
-dsh plugin --profile desktop add github:SanYe-SanJiu/dsh-power-switch#v1.1.9
+dsh plugin --profile desktop add github:SanYe-SanJiu/dsh-power-switch#v1.1.10
 ```
 
 装完需要重启桌面版。判断装没装对，看 `%USERPROFILE%\.dsh\profiles\desktop\package.json` 的 `dsh.profile.bundles` 里是否出现 `dsh-power-switch`。

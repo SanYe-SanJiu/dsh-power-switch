@@ -34,17 +34,17 @@ You should cd to the deepseek harness folder first
 
 ```powershell
 # ① the `dsh` command is installed (npm global install, or the desktop app)
-dsh plugin --profile web add github:SanYe-SanJiu/dsh-power-switch#v1.1.9
+dsh plugin --profile web add github:SanYe-SanJiu/dsh-power-switch#v1.1.10
 
 # ② running from a source checkout that has been built (apps/cli/lib/bin.js exists)
 #    run this from the checkout root
-node apps\cli\lib\bin.js plugin --profile web add github:SanYe-SanJiu/dsh-power-switch#v1.1.9
+node apps\cli\lib\bin.js plugin --profile web add github:SanYe-SanJiu/dsh-power-switch#v1.1.10
 
 # ③ running from a source checkout that is not built, or you prefer the TypeScript
 #    sources — this is the form the upstream development documentation
 #    (docs/user/develop/basic/publish.md) gives for a source checkout
 #    run this from the checkout root
-pnpm dsh plugin --profile web add github:SanYe-SanJiu/dsh-power-switch#v1.1.9
+pnpm dsh plugin --profile web add github:SanYe-SanJiu/dsh-power-switch#v1.1.10
 ```
 
 All three entries are **exactly equivalent**, and every other command in this document can be substituted the same way (replace `dsh` with `node apps\cli\lib\bin.js` or `pnpm dsh`).
@@ -260,6 +260,10 @@ Steps 2 and 3 are **polls**, not fixed sleeps: whether a process has exited is a
 
 Step 4 is guarded: the executable must still be on disk, and otherwise the app is left closed rather than half-started — which is reported plainly, because a restart that cannot start is a shutdown.
 
+**Since 1.1.10 the helper does not treat "the call returned" as "it started".** `Shell.Run` hands back no handle, so when 1.1.9 wrote `helper: started` it only knew that nothing had thrown. It now counts processes by name 1.5 s after launching: one is success, none means try once more, and two failures write `the executable did not stay up`. The other way round, if the main process or the host is still alive after both termination attempts, the helper **does not start a second instance** and says why — such an instance loses the single-instance race and exits within a second, which is exactly what "the restart did nothing" looks like from outside.
+
+That version also fixes two things that go wrong on other machines: the working directory is now set before launching (`WScript.Shell` uses the script's own, and a WMI-created helper sits in System32 — this was missed in 1.1.9), and `wscript.exe` is resolved through `%SystemRoot%` instead of PATH.
+
 **Why restart does not replay the launch command line.** It used to, and the desktop app's argv is `app.asar\dsh <profile> <runtime> ...` — a child process's command line. Replaying it only produces an orphan host with no Electron shell, and no window ever appears. So `looksLikeDshWeb()` judging the desktop case un-replayable is correct; what changed in 1.1.9 is that there is a way to restart **without** replaying, not that the judgement was loosened.
 
 **And one step has to stay asynchronous.** If `gracefulExit` resolves at once, the watchdog reads that as "the handover finished" and stands down (`graceful exit settled; the watchdog stands down`), leaving the process in place — which is precisely how this route used to report success and close nothing. So the desktop branch's promise does not resolve until the process is really gone, and the watchdog's forced exit stays armed. The "could not kill it" case follows the same rule: it stays pending and lets the watchdog escalate.
@@ -278,7 +282,7 @@ Step 4 is guarded: the executable must still be on disk, and otherwise the app i
 Installing into the desktop profile:
 
 ```powershell
-dsh plugin --profile desktop add github:SanYe-SanJiu/dsh-power-switch#v1.1.9
+dsh plugin --profile desktop add github:SanYe-SanJiu/dsh-power-switch#v1.1.10
 ```
 
 Restart the desktop app afterwards. To check the install landed, look for `dsh-power-switch` in `dsh.profile.bundles` of `%USERPROFILE%\.dsh\profiles\desktop\package.json`.

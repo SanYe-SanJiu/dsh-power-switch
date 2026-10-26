@@ -1616,7 +1616,13 @@ export function desktopRestartScript(options) {
     // user asked not to see. wscript.exe is a GUI-subsystem program, so there is no
     // console to show, and the VBScript it runs can wait, kill and start without
     // ever needing one. `//B` suppresses every message box it could otherwise raise.
-    `$cmd = 'wscript.exe //B //Nologo "{0}"' -f $vbs`,
+    // Resolved through SystemRoot rather than left to PATH. Every restart fails at
+    // this first step on a machine whose PATH has no System32, or where a policy
+    // replaced it -- a failure that looks like "the helper never ran" and leaves no
+    // trace, which is the shape of the intermittent reports from other machines.
+    "$scriptHost = $env:SystemRoot + '\\System32\\wscript.exe'",
+    'if (-not (Test-Path -LiteralPath $scriptHost)) { $scriptHost = "wscript.exe" }',
+    `$cmd = '"{0}" //B //Nologo "{1}"' -f $scriptHost, $vbs`,
     'try {',
     '  $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }',
     '  if ($null -eq $created -or $created.ReturnValue -ne 0) { throw ("ReturnValue=" + $created.ReturnValue) }',
@@ -1661,11 +1667,20 @@ export function desktopRestartVbs(options) {
   return [
     'Option Explicit',
     // Written per restart: the pids and paths below belong to this run only.
-    'Dim MAIN_PID, HOST_PID, EXE_PATH, LOG_PATH',
+    'Dim MAIN_PID, HOST_PID, EXE_PATH, LOG_PATH, EXE_DIR, EXE_NAME',
     `MAIN_PID = ${mainPid}`,
     `HOST_PID = ${hostPid}`,
     `EXE_PATH = ${exe}`,
     `LOG_PATH = ${log}`,
+    '',
+    // "Start the same executable again" needs the folder it lives in, not just the
+    // path it arrived as. WScript.Shell launches a process in the script's own
+    // working directory, and a WMI-created helper's is System32 -- so without this
+    // the app would start somewhere it has never run from. The PowerShell launcher
+    // this replaced did set it, which made the omission a regression rather than a
+    // thing that never worked.
+    'EXE_DIR = Left(EXE_PATH, InStrRev(EXE_PATH, "\\"))',
+    'EXE_NAME = Mid(EXE_PATH, InStrRev(EXE_PATH, "\\") + 1)',
     '',
     'Dim fso, shell, wmi',
     'Set fso = CreateObject("Scripting.FileSystemObject")',
@@ -1733,6 +1748,47 @@ export function desktopRestartVbs(options) {
     '  Note label & ": pid " & pid & " gone after " & waited & "ms = " & (Not Alive(pid))',
     'End Sub',
     '',
+    "' How many processes carry this executable's name right now. Used only to tell",
+    "' whether the instance this script just started actually survived -- Windows",
+    "' gives no handle back from Shell.Run, and an Electron app that loses the",
+    "' single-instance race exits again within a second of starting.",
+    'Function CountByName(name)',
+    '  Dim rows',
+    '  CountByName = 0',
+    '  On Error Resume Next',
+    // The name comes from a path, so it cannot contain a quote, and WMI wants
+    // doubled quotes inside a string literal -- which VBScript has no way to write
+    // for a single quote except through Chr(39).
+    '  Set rows = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name = " & Chr(39) & name & Chr(39))',
+    '  If Err.Number = 0 Then CountByName = rows.Count',
+    '  Err.Clear',
+    '  On Error GoTo 0',
+    'End Function',
+    '',
+    'Sub StartExe()',
+    '  Dim attempt, running',
+    '  attempt = 0',
+    '  Do While attempt < 2',
+    '    attempt = attempt + 1',
+    '    Note "helper: starting the executable (attempt " & attempt & ")"',
+    '    On Error Resume Next',
+    '    shell.CurrentDirectory = EXE_DIR',
+    '    shell.Run """" & EXE_PATH & """", 1, False',
+    '    If Err.Number <> 0 Then',
+    '      Note "helper: start failed: " & Err.Description',
+    '      Err.Clear',
+    '    End If',
+    '    On Error GoTo 0',
+    // Longer than any measured cold start: the point is to notice an instance that
+    // was discarded, not to wait for a slow one.
+    '    WScript.Sleep 1500',
+    '    running = CountByName(EXE_NAME)',
+    '    Note "helper: " & running & " process(es) named " & EXE_NAME & " after attempt " & attempt',
+    '    If running > 0 Then Exit Sub',
+    '  Loop',
+    '  Note "helper: the executable did not stay up"',
+    'End Sub',
+    '',
     'Note "helper: main=" & MAIN_PID & " host=" & HOST_PID & " exe=" & EXE_PATH',
     // Let the answer reach the page before the window it was painted on begins to
     // disappear. Cutting this to zero made the reply race the teardown; it is short
@@ -1749,20 +1805,20 @@ export function desktopRestartVbs(options) {
     // that does not exist.
     'WScript.Sleep 400',
     'If fso.FileExists(EXE_PATH) Then',
-    '  Note "helper: starting the executable"',
+    // Starting a second instance while the first still holds the lock produces a
+    // process that exits again immediately -- which from the outside is
+    // indistinguishable from "restart did nothing". So the terminator's own result
+    // decides whether there is any point in starting one at all, and the answer is
+    // written to the log either way.
+    '  If Alive(MAIN_PID) Or Alive(HOST_PID) Then',
+    '    Note "helper: the old process is still there after the kill; not starting a second one, because it would be discarded"',
+    '  Else',
     // Window state 1: the app's own window shows. Nothing is inherited from this
     // script -- it has no console and belongs to no job object, because WMI created
     // it -- so the window that appears is the app's, and closing any other window
     // cannot take it down.
-    '  On Error Resume Next',
-    '  shell.Run """" & EXE_PATH & """", 1, False',
-    '  If Err.Number <> 0 Then',
-    '    Note "helper: start failed: " & Err.Description',
-    '    Err.Clear',
-    '  Else',
-    '    Note "helper: started"',
+    '    StartExe',
     '  End If',
-    '  On Error GoTo 0',
     'Else',
     '  Note "helper: the executable is not on disk"',
     'End If',
