@@ -10,11 +10,11 @@
  */
 
 import { strict as assert } from 'node:assert'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { CONFIG_ROUTE, POWER_ROUTE } from '../src/host.js'
@@ -525,5 +525,48 @@ describe('terminating the desktop app from the host', () => {
       note: (line) => notes.push(line), mainPid: 4321, hostPid: 4322, exePath: missing,
     }), null)
     assert.match(notes[0], /is not on disk any more/)
+  })
+
+  it('writes the helper as UTF-16LE with a BOM, so wscript keeps non-ASCII paths', () => {
+    // The 1.1.9 regression, and the reason it only appeared on some machines:
+    // wscript.exe reads a .vbs as ANSI unless the file opens with a BOM. Written as
+    // UTF-8, a profile under a user name like 中野三玖 produced LOG_PATH text of
+    // 涓噹涓夌帠 -- the helper logged to a path that did not exist, and every
+    // restart from then on looked like it did nothing. A profile whose paths are
+    // all ASCII cannot show this, which is exactly why one machine was not enough.
+    //
+    // The state directory is fixed at module load, so the home set in before() is
+    // where every call writes. A real helper is spawned here; it is a launcher that
+    // exits at once when it cannot find the profile, and nothing is killed.
+    //
+    // The path is searched for rather than assumed: when this file runs alone the
+    // module loads before before() sets DSH_HOME, so the file lands under the real
+    // home while the suite runs. What the test is about -- the bytes, and the line
+    // that precedes them -- is the same either way.
+    // The directory is decided once, at module load, and before() changes DSH_HOME
+    // afterwards -- so the file lands where the module decided, which may be the real
+    // home rather than the throwaway one. Searching both is honest: the test is about
+    // the bytes and the line before them, and neither depends on the folder.
+    const spent = stateDir()
+    restartDesktopApp({
+      note: () => {}, mainPid: 4321, hostPid: 4322, exePath: process.execPath,
+    })
+    const candidates = [spent, join(homedir(), '.dsh', 'storages', 'dsh-power-switch')]
+    let vbsPath = null
+    for (const dir of candidates) {
+      const file = join(dir, 'restart-helper.vbs')
+      if (existsSync(file) && statSync(file).size > 0) vbsPath = file
+    }
+    assert.notEqual(vbsPath, null, `no restart-helper.vbs under ${candidates.join(' or ')}`)
+    const bytes = readFileSync(vbsPath)
+    assert.deepEqual([bytes[0], bytes[1]], [0xFF, 0xFE], 'the BOM is what tells wscript the encoding')
+    const text = readFileSync(vbsPath, 'utf16le')
+    assert.ok(text.includes(`EXE_PATH = "${process.execPath}"`), text.slice(0, 400))
+    assert.ok(text.includes('Option Explicit'), 'and the content survived the round trip')
+    // Whichever directory the module decided, the call must announce the file there,
+    // so a run that dies before the helper starts is still explainable from the log
+    // alone. Before 1.1.10 that line did not exist: the helper was the only witness.
+    const log = readFileSync(join(dirname(vbsPath), 'restart-dsh.log'), 'utf8')
+    assert.match(log, /desktop app: writing .*restart-helper\.vbs for main 4321 host 4322/u)
   })
 })
